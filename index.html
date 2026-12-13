@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Битва Тюленей и Огурцов — Онлайн Кооператив</title>
+  <script src="https://unpkg.com"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, sans-serif; }
+    body { background: #0f172a; color: #f8fafc; overflow: hidden; user-select: none; }
+    canvas { display: block; }
+    
+    #menu {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.92);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 20; gap: 16px; padding: 20px; text-align: center;
+    }
+    h1 { font-size: 2.2rem; color: #38bdf8; text-shadow: 0 2px 10px rgba(56,189,248,0.4); }
+    .panel {
+      background: #1e293b; padding: 24px; border-radius: 16px; border: 1px solid #334155;
+      display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px;
+    }
+    input, button {
+      padding: 12px 16px; border-radius: 10px; border: none; font-size: 1rem;
+    }
+    input { background: #0f172a; color: #fff; border: 1px solid #475569; text-align: center; }
+    button {
+      background: #0284c7; color: #fff; font-weight: bold; cursor: pointer; transition: 0.15s;
+    }
+    button:hover { background: #0369a1; }
+    button.green { background: #16a34a; }
+    button.green:hover { background: #15803d; }
+    
+    #hud {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: none; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10;
+    }
+    .hud-box {
+      background: rgba(15, 23, 42, 0.8); border: 1px solid #334155;
+      padding: 10px 16px; border-radius: 12px; backdrop-filter: blur(4px);
+      pointer-events: auto;
+    }
+    .controls-hint {
+      position: fixed; bottom: 12px; left: 12px;
+      background: rgba(15, 23, 42, 0.75); padding: 8px 14px; border-radius: 10px;
+      font-size: 0.85rem; color: #cbd5e1; pointer-events: none;
+    }
+    #roomBanner {
+      background: #1e293b; border: 1px solid #38bdf8; color: #38bdf8;
+      padding: 6px 12px; border-radius: 8px; font-weight: bold; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>🦭 БИТВА ТЮЛЕНЕЙ ПРОТИВ ОГУРЦОВ 🥒</h1>
+  <p style="color:#94a3b8; max-width:460px;">Защищай базу вместе с друзьями, собирай рыбу с самолёта и прикрывай танк MK-14!</p>
+  
+  <div class="panel">
+    <button class="green" id="btnHost">Создать комнату (Я Хост)</button>
+    <div style="color:#64748b; font-size:0.9rem;">— ИЛИ ПОДКЛЮЧИТЬСЯ К ДРУГУ —</div>
+    <input type="text" id="joinCode" placeholder="Вставь код комнаты друга">
+    <button id="btnJoin">Войти в бой</button>
+    <div id="statusText" style="color:#fbbf24; font-size:0.9rem; min-height:20px;"></div>
+  </div>
+</div>
+
+<div id="hud">
+  <div class="hud-box">
+    <div>❤️ HP: <b id="uiHp">5</b>/5 | 🐟 Убито: <b id="uiKills">0</b> | 🌊 Волна: <b id="uiWave">1</b></div>
+    <div style="font-size:0.85rem; color:#94a3b8; margin-top:4px;">🛡️ Танк MK-14: <b id="uiTank">100%</b> | Игроков: <b id="uiPlayers">1</b></div>
+  </div>
+  <div class="hud-box" style="text-align:right;">
+    <div id="roomBanner" title="Нажми, чтобы скопировать">Код: <span id="uiRoomId">...</span> 📋</div>
+    <div style="font-size:0.8rem; color:#94a3b8; margin-top:4px;">Нажми на код, чтобы скопировать</div>
+  </div>
+</div>
+
+<div class="controls-hint" id="hints" style="display:none;">
+  <b>WASD / Стрелки</b> — ползти | <b>ЛКМ</b> — кинуть лёд | <b>E</b> — удар животом | <b>Пробел</b> — рывок
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// Параметры мира
+const WORLD_W = 2800;
+const WORLD_H = 2800;
+const DEN_POS = { x: WORLD_W / 2, y: WORLD_H / 2 };
+const FLAG_POS = { x: WORLD_W / 2 + 160, y: WORLD_H / 2 - 40 };
+
+// Состояние сети
+let peer = null;
+let isHost = false;
+let myId = '';
+let connections = []; // для хоста
+let hostConn = null;  // для клиента
+
+// Игровое состояние (обсчитывается на хосте)
+let state = {
+  players: {},
+  cucumbers: [],
+  projectiles: [],
+  fishes: [],
+  tracks: [],
+  plane: null,
+  tank: { x: DEN_POS.x - 180, y: DEN_POS.y + 80, angle: 0, hp: 200, maxHp: 200, cd: 0 },
+  wave: 1,
+  kills: 0,
+  waveTimer: 0,
+  planeTimer: 10
+};
+
+// Локальный ввод
+const keys = {};
+let mouse = { x: 0, y: 0, down: false };
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyE') triggerAction('belly');
+  if (e.code === 'Space') triggerAction('dash');
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('mousedown', () => { mouse.down = true; triggerAction('shoot'); });
+window.addEventListener('mouseup', () => mouse.down = false);
+
+function triggerAction(type) {
+  if (!myId) return;
+  if (isHost) handlePlayerAction(myId, type);
+  else if (hostConn && hostConn.open) hostConn.send({ type: 'action', action: type });
+}
+
+// Инициализация PeerJS
+function makeRoomCode() {
+  return 'seal-' + Math.floor(1000 + Math.random() * 9000);
+}
+
+document.getElementById('btnHost').onclick = () => {
+  const code = makeRoomCode();
+  document.getElementById('statusText').innerText = 'Создание комнаты...';
+  peer = new Peer(code);
+  peer.on('open', id => {
+    isHost = true;
+    myId = id;
+    spawnPlayer(id, true);
+    startGameUI(id);
+    peer.on('connection', conn => {
+      connections.push(conn);
+      conn.on('open', () => {
+        spawnPlayer(conn.peer, false);
+      });
+      conn.on('data', data => {
+        if (data.type === 'input' && state.players[conn.peer]) {
+          state.players[conn.peer].input = data.input;
+        } else if (data.type === 'action') {
+          handlePlayerAction(conn.peer, data.action);
+        }
+      });
+      conn.on('close', () => {
+        delete state.players[conn.peer];
+        connections = connections.filter(c => c !== conn);
+      });
+    });
+  });
+  peer.on('error', err => {
+    document.getElementById('statusText').innerText = 'Ошибка сети: ' + err.type;
+  });
+};
+
+document.getElementById('btnJoin').onclick = () => {
+  const targetId = document.getElementById('joinCode').value.trim();
+  if (!targetId) return;
+  document.getElementById('statusText').innerText = 'Подключение к ' + targetId + '...';
+  peer = new Peer();
+  peer.on('open', id => {
+    isHost = false;
+    myId = id;
+    hostConn = peer.connect(targetId);
+    hostConn.on('open', () => {
+      startGameUI(targetId);
+    });
+    hostConn.on('data', data => {
+      if (data.type === 'sync') {
+        state = data.state;
+      }
+    });
+    hostConn.on('close', () => alert('Хост закрыл комнату!'));
+  });
+  peer.on('error', err => {
+    document.getElementById('statusText').innerText = 'Не удалось подключиться: ' + err.type;
+  });
+};
+
+document.getElementById('roomBanner').onclick = () => {
+  const code = document.getElementById('uiRoomId').innerText;
+  navigator.clipboard.writeText(code);
+  document.getElementById('uiRoomId').innerText = code + ' (Скопировано!)';
+  setTimeout(() => document.getElementById('uiRoomId').innerText = code, 1500);
+};
+
+function startGameUI(roomId) {
+  document.getElementById('menu').style.display = 'none';
+  document.getElementById('hud').style.display = 'flex';
+  document.getElementById('hints').style.display = 'block';
+  document.getElementById('uiRoomId').innerText = roomId;
+  requestAnimationFrame(loop);
+}
+
+function spawnPlayer(id, isCommander) {
+  state.players[id] = {
+    id, isCommander,
+    x: DEN_POS.x + (Math.random() - 0.5) * 120,
+    y: DEN_POS.y + 80 + (Math.random() - 0.5) * 60,
+    angle: 0, hp: isCommander ? 5 : 3, maxHp: isCommander ? 5 : 3,
+    dashCd: 0, bellyCd: 0, shootCd: 0, bellyAnim: 0,
+    input: { up: false, down: false, left: false, right: false, aimAngle: 0 }
+  };
+}
+
+function handlePlayerAction(id, action) {
+  const p = state.players[id];
+  if (!p || p.hp <= 0) return;
+  if (action === 'dash' && p.dashCd <= 0) {
+    p.x += Math.cos(p.angle) * 130;
+    p.y += Math.sin(p.angle) * 130;
+    p.dashCd = 2.0;
+  }
+  if (action === 'belly' && p.bellyCd <= 0) {
+    p.bellyCd = 1.2;
+    p.bellyAnim = 0.3;
+    state.cucumbers.forEach(c => {
+      const d = Math.hypot(c.x - p.x, c.y - p.y);
+      if (d < 110) {
+        c.hp -= 2;
+        const ang = Math.atan2(c.y - p.y, c.x - p.x);
+        c.x += Math.cos(ang) * 90;
+        c.y += Math.sin(ang) * 90;
+      }
+    });
+  }
+  if (action === 'shoot' && p.shootCd <= 0) {
+    p.shootCd = 0.35;
+    state.projectiles.push({
+      x: p.x + Math.cos(p.angle) * 30,
+      y: p.y + Math.sin(p.angle) * 30,
+      vx: Math.cos(p.angle) * 650,
+      vy: Math.sin(p.angle) * 650,
+      fromSeal: true, dmg: 1, life: 1.4
+    });
+  }
+}
+
+// Спавн волн огурцов
+function spawnWave() {
+  const count = 8 + state.wave * 4;
+  for (let i = 0; i < count; i++) {
+    const edge = Math.floor(Math.random() * 4);
+    let x = 0, y = 0;
+    if (edge === 0) { x = Math.random() * WORLD_W; y = 50; }
+    if (edge === 1) { x = Math.random() * WORLD_W; y = WORLD_H - 50; }
+    if (edge === 2) { x = 50; y = Math.random() * WORLD_H; }
+    if (edge === 3) { x = WORLD_W - 50; y = Math.random() * WORLD_H; }
+
+    const r = Math.random();
+    let type = 'normal', hp = 2, speed = 85, size = 14;
+    if (r < 0.2) { type = 'fast'; hp = 1; speed = 155; size = 11; }
+    else if (r < 0.38) { type = 'gunner'; hp = 2; speed = 65; size = 15; }
+    else if (r < 0.52) { type = 'digger'; hp = 2; speed = 80; size = 14; }
+    else if (r < 0.65) { type = 'heavy'; hp = 5; speed = 55; size = 20; }
+
+    state.cucumbers.push({ x, y, type, hp, maxHp: hp, speed, size, cd: 2, digTimer: 4, underground: false });
+  }
+  // Каждые 3 волны — Босс-огурец
+  if (state.wave % 3 === 0) {
+Используйте код с осторожностью.
+state.cucumbers.push({
+x: 150, y: 150, type: 'boss', hp: 25 + state.wave * 5, maxHp: 25 + state.wave * 5,
+speed: 50, size: 42, cd: 1.5, digTimer: 99, underground: false
+});
+}
+}
+// Обновление физики (только у Хоста)
+function updateHost(dt) {
+// Игроки
+Object.values(state.players).forEach(p => {
+if (p.hp <= 0) {
+// Возрождение в норе через 5 сек
+p.respawn = (p.respawn || 5) - dt;
+if (p.respawn <= 0) {
+p.hp = p.maxHp; p.x = DEN_POS.x; p.y = DEN_POS.y + 60; p.respawn = 0;
+}
+return;
+}
+p.dashCd = Math.max(0, p.dashCd - dt);
+p.bellyCd = Math.max(0, p.bellyCd - dt);
+p.shootCd = Math.max(0, p.shootCd - dt);
+p.bellyAnim = Math.max(0, p.bellyAnim - dt);
+let dx = 0, dy = 0;
+if (p.input.up) dy -= 1;
+if (p.input.down) dy += 1;
+if (p.input.left) dx -= 1;
+if (p.input.right) dx += 1;
+if (dx !== 0 || dy !== 0) {
+const len = Math.hypot(dx, dy);
+p.x = Math.max(40, Math.min(WORLD_W - 40, p.x + (dx / len) * 210 * dt));
+p.y = Math.max(40, Math.min(WORLD_H - 40, p.y + (dy / len) * 210 * dt));
+if (Math.random() < 0.35) state.tracks.push({ x: p.x, y: p.y, r: 10, alpha: 0.35 });
+}
+p.angle = p.input.aimAngle;
+// Подбор рыбы
+state.fishes = state.fishes.filter(f => {
+if (Math.hypot(f.x - p.x, f.y - p.y) < 38 && p.hp < p.maxHp) {
+p.hp = Math.min(p.maxHp, p.hp + 2);
+return false;
+}
+return true;
+});
+});
+// Самолёт с рыбой раз в 15 сек
+state.planeTimer -= dt;
+if (state.planeTimer <= 0 && !state.plane) {
+state.planeTimer = 15;
+state.plane = { x: -100, y: DEN_POS.y + (Math.random() - 0.5) * 600, dropped: false };
+}
+if (state.plane) {
+state.plane.x += 480 * dt;
+if (!state.plane.dropped && state.plane.x > DEN_POS.x - 100) {
+state.plane.dropped = true;
+state.fishes.push({ x: state.plane.x, y: state.plane.y + 20 });
+}
+if (state.plane.x > WORLD_W + 200) state.plane = null;
+}
+// Танк MK-14
+const t = state.tank;
+if (t.hp > 0) {
+t.cd -= dt;
+let nearest = null, minD = 520;
+state.cucumbers.forEach(c => {
+if (c.underground) return;
+const d = Math.hypot(c.x - t.x, c.y - t.y);
+if (d < minD) { minD = d; nearest = c; }
+});
+if (nearest) {
+t.angle = Math.atan2(nearest.y - t.y, nearest.x - t.x);
+if (t.cd <= 0) {
+t.cd = 0.65;
+state.projectiles.push({
+x: t.x + Math.cos(t.angle) * 45, y: t.y + Math.sin(t.angle) * 45,
+vx: Math.cos(t.angle) * 750, vy: Math.sin(t.angle) * 750,
+fromSeal: true, dmg: 3, life: 1.2, isTank: true
+});
+}
+}
+}
+// Волны
+if (state.cucumbers.length === 0) {
+state.waveTimer -= dt;
+if (state.waveTimer <= 0) {
+spawnWave();
+state.wave++;
+state.waveTimer = 6;
+}
+}
+// Огурцы
+state.cucumbers.forEach(c => {
+// Поиск ближайшей цели (игрок или танк)
+let target = t.hp > 0 ? t : null;
+let bestD = target ? Math.hypot(t.x - c.x, t.y - c.y) : 99999;
+Object.values(state.players).forEach(p => {
+if (p.hp <= 0) return;
+const d = Math.hypot(p.x - c.x, p.y - c.y);
+if (d < bestD) { bestD = d; target = p; }
+});
+if (!target) return;
+// Землекоп с лопатой
+if (c.type === 'digger') {
+c.digTimer -= dt;
+if (c.digTimer <= 0 && !c.underground) {
+c.underground = true;
+c.digTimer = 2.0;
+} else if (c.digTimer <= 0 && c.underground) {
+c.underground = false;
+c.digTimer = 7.0;
+c.x = target.x + (Math.random() - 0.5) * 180;
+c.y = target.y + (Math.random() - 0.5) * 180;
+}
+}
+const ang = Math.atan2(target.y - c.y, target.x - c.x);
+const spd = c.underground ? c.speed * 1.8 : c.speed;
+if (!(c.type === 'gunner' && bestD < 280)) {
+c.x += Math.cos(ang) * spd * dt;
+c.y += Math.sin(ang) * spd * dt;
+}
+if (c.underground) return;
+// Стрельба пулемётчика или босса
+if (c.type === 'gunner' || c.type === 'boss') {
+c.cd -= dt;
+if (c.cd <= 0 && bestD < 450) {
+c.cd = c.type === 'boss' ? 0.9 : 1.6;
+state.projectiles.push({
+x: c.x, y: c.y, vx: Math.cos(ang) * 420, vy: Math.sin(ang) * 420,
+fromSeal: false, dmg: 1, life: 1.5
+});
+}
+}
+// Ближний урон
+if (bestD < c.size + 22) {
+c.cd -= dt;
+if (c.cd <= 0) {
+c.cd = 1.0;
+target.hp = Math.max(0, target.hp - 1);
+}
+}
+});
+// Снаряды
+state.projectiles = state.projectiles.filter(pr => {
+pr.x += pr.vx * dt;
+pr.y += pr.vy * dt;
+pr.life -= dt;
+if (pr.life <= 0) return false;
+if (pr.fromSeal) {
+for (let c of state.cucumbers) {
+if (!c.underground && Math.hypot(c.x - pr.x, c.y - pr.y) < c.size + 8) {
+c.hp -= pr.dmg;
+return false;
+}
+}
+} else {
+for (let p of Object.values(state.players)) {
+if (p.hp > 0 && Math.hypot(p.x - pr.x, p.y - pr.y) < 22) {
+p.hp = Math.max(0, p.hp - pr.dmg);
+return false;
+}
+}
+if (t.hp > 0 && Math.hypot(t.x - pr.x, t.y - pr.y) < 42) {
+t.hp = Math.max(0, t.hp - pr.dmg);
+return false;
+}
+}
+return true;
+});
+// Очистка убитых огурцов
+state.cucumbers = state.cucumbers.filter(c => {
+if (c.hp <= 0) { state.kills++; return false; }
+return true;
+});
+// Затухание следов
+if (state.tracks.length > 350) state.tracks.splice(0, state.tracks.length - 350);
+state.tracks.forEach(tr => tr.alpha -= dt * 0.03);
+state.tracks = state.tracks.filter(tr => tr.alpha > 0);
+}
+// Отрисовка
+function render() {
+const me = state.players[myId];
+const camX = me ? me.x - canvas.width / 2 : DEN_POS.x - canvas.width / 2;
+const camY = me ? me.y - canvas.height / 2 : DEN_POS.y - canvas.height / 2;
+ctx.fillStyle = '#e2e8f0';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.save();
+ctx.translate(-camX, -camY);
+// Снежная сетка и границы карты
+ctx.strokeStyle = '#cbd5e1';
+ctx.lineWidth = 2;
+for (let x = 0; x <= WORLD_W; x += 200) {
+ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_H); ctx.stroke();
+}
+for (let y = 0; y <= WORLD_H; y += 200) {
+ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WORLD_W, y); ctx.stroke();
+}
+ctx.strokeStyle = '#38bdf8';
+ctx.lineWidth = 10;
+ctx.strokeRect(0, 0, WORLD_W, WORLD_H);
+// Следы на снегу
+state.tracks.forEach(tr => {
+ctx.fillStyle = rgba(148, 163, 184, ${tr.alpha});
+ctx.beginPath(); ctx.arc(tr.x, tr.y, tr.r, 0, Math.PI * 2); ctx.fill();
+});
+// Реалистичная нора тюленей
+ctx.fillStyle = '#cbd5e1';
+ctx.beginPath(); ctx.ellipse(DEN_POS.x, DEN_POS.y, 75, 45, 0, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = '#0f172a';
+ctx.beginPath(); ctx.ellipse(DEN_POS.x, DEN_POS.y + 8, 42, 22, 0, 0, Math.PI * 2); ctx.fill();
+// Флаг тюленей (синий верх, белый низ, рыба посередине)
+ctx.fillStyle = '#475569';
+ctx.fillRect(FLAG_POS.x, FLAG_POS.y - 70, 5, 70);
+ctx.fillStyle = '#0284c7';
+ctx.fillRect(FLAG_POS.x + 5, FLAG_POS.y - 70, 56, 18);
+ctx.fillStyle = '#ffffff';
+ctx.fillRect(FLAG_POS.x + 5, FLAG_POS.y - 52, 56, 18);
+ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1;
+ctx.strokeRect(FLAG_POS.x + 5, FLAG_POS.y - 70, 56, 36);
+ctx.font = '14px sans-serif';
+ctx.fillText('🐟', FLAG_POS.x + 24, FLAG_POS.y - 47);
+// Рыба на снегу
+state.fishes.forEach(f => {
+ctx.font = '26px sans-serif';
+ctx.fillText('🐟', f.x - 13, f.y + 8);
+});
+// Танк MK-14 Eradicator
+const t = state.tank;
+if (t.hp > 0) {
+ctx.save();
+ctx.translate(t.x, t.y);
+ctx.fillStyle = '#1e293b';
+ctx.fillRect(-44, -32, 88, 64);
+ctx.fillStyle = '#0f172a';
+ctx.fillRect(-48, -38, 96, 10);
+ctx.fillRect(-48, 28, 96, 10);
+ctx.rotate(t.angle);
+ctx.fillStyle = '#334155';
+ctx.fillRect(-18, -18, 36, 36);
+ctx.fillRect(10, -6, 46, 12);
+ctx.fillStyle = '#ef4444';
+ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+}
+// Тюлени (игроки)
+Object.values(state.players).forEach(p => {
+if (p.hp <= 0) return;
+ctx.save();
+ctx.translate(p.x, p.y);
+if (p.bellyAnim > 0) {
+ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+ctx.lineWidth = 4;
+ctx.beginPath(); ctx.arc(0, 0, 95, 0, Math.PI * 2); ctx.stroke();
+}
+ctx.rotate(p.angle);
+// Вытянутое тело тюленя
+ctx.fillStyle = p.isCommander ? '#64748b' : '#94a3b8';
+ctx.beginPath(); ctx.ellipse(0, 0, 32, 16, 0, 0, Math.PI * 2); ctx.fill();
+// Ласты
+ctx.fillStyle = '#475569';
+ctx.beginPath(); ctx.ellipse(6, -18, 8, 5, -0.4, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.ellipse(6, 18, 8, 5, 0.4, 0, Math.PI * 2); ctx.fill();
+// Глаза
+ctx.fillStyle = '#0f172a';
+ctx.beginPath(); ctx.arc(20, -6, 3, 0, Math.PI * 2); ctx.fill();
+ctx.beginPath(); ctx.arc(20, 6, 3, 0, Math.PI * 2); ctx.fill();
+// Фуражка командира
+if (p.isCommander) {
+ctx.fillStyle = '#1e3a8a';
+ctx.beginPath(); ctx.arc(10, 0, 11, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = '#fbbf24';
+ctx.fillRect(14, -4, 4, 8);
+}
+ctx.restore();
+// Полоска HP над тюленем
+ctx.fillStyle = '#0f172a';
+ctx.fillRect(p.x - 20, p.y - 32, 40, 6);
+ctx.fillStyle = '#22c55e';
+ctx.fillRect(p.x - 20, p.y - 32, 40 * (p.hp / p.maxHp), 6);
+});
+// Огурцы
+state.cucumbers.forEach(c => {
+if (c.underground) {
+ctx.fillStyle = '#94a3b8';
+ctx.beginPath(); ctx.arc(c.x, c.y, 12, 0, Math.PI * 2); ctx.fill();
+return;
+}
+ctx.fillStyle = c.type === 'boss' ? '#14532d' : (c.type === 'fast' ? '#84cc16' : '#16a34a');
+ctx.beginPath(); ctx.ellipse(c.x, c.y, c.size * 1.3, c.size * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+ctx.strokeStyle = '#052e16'; ctx.lineWidth = 2; ctx.stroke();
+if (c.type === 'digger') { ctx.font = '14px sans-serif'; ctx.fillText('⛏️', c.x - 7, c.y - 12); }
+if (c.type === 'gunner') { ctx.font = '14px sans-serif'; ctx.fillText('🔫', c.x - 7, c.y - 12); }
+});
+// Снаряды
+state.projectiles.forEach(pr => {
+ctx.fillStyle = pr.isTank ? '#f97316' : (pr.fromSeal ? '#38bdf8' : '#ef4444');
+ctx.beginPath(); ctx.arc(pr.x, pr.y, pr.isTank ? 7 : 5, 0, Math.PI * 2); ctx.fill();
+});
+// Самолёт с флагом
+if (state.plane) {
+const pl = state.plane;
+ctx.fillStyle = '#334155';
+ctx.beginPath();
+ctx.moveTo(pl.x + 50, pl.y); ctx.lineTo(pl.x - 40, pl.y - 25); ctx.lineTo(pl.x - 25, pl.y);
+ctx.lineTo(pl.x - 40, pl.y + 25); ctx.closePath(); ctx.fill();
+// Свисающий флаг тюленей
+ctx.fillStyle = '#0284c7'; ctx.fillRect(pl.x - 85, pl.y - 10, 40, 10);
+ctx.fillStyle = '#ffffff'; ctx.fillRect(pl.x - 85, pl.y, 40, 10);
+}
+ctx.restore();
+// Обновление HUD
+if (me) {
+document.getElementById('uiHp').innerText = me.hp;
+document.getElementById('uiKills').innerText = state.kills;
+document.getElementById('uiWave').innerText = Math.max(1, state.wave - 1);
+document.getElementById('uiTank').innerText = Math.round((state.tank.hp / state.tank.maxHp) * 100) + '%';
+document.getElementById('uiPlayers').innerText = Object.keys(state.players).length;
+}
+}
+// Главный цикл
+let lastTime = performance.now();
+let syncTimer = 0;
+function loop(now) {
+const dt = Math.min(0.05, (now - lastTime) / 1000);
+lastTime = now;
+const me = state.players[myId];
+const aimAngle = Math.atan2(mouse.y - canvas.height / 2, mouse.x - canvas.width / 2);
+const currentInput = {
+up: !!(keys['KeyW'] || keys['ArrowUp']),
+down: !!(keys['KeyS'] || keys['ArrowDown']),
+left: !!(keys['KeyA'] || keys['ArrowLeft']),
+right: !!(keys['KeyD'] || keys['ArrowRight']),
+aimAngle
+};
+if (isHost) {
+if (me) me.input = currentInput;
+updateHost(dt);
+syncTimer += dt;
+if (syncTimer >= 0.04) { // ~25 кадров/сек синхронизация
+syncTimer = 0;
+connections.forEach(c => { if (c.open) c.send({ type: 'sync', state }); });
+}
+} else if (hostConn && hostConn.open) {
+hostConn.send({ type: 'input', input: currentInput });
+}
+render();
+requestAnimationFrame(loop);
+}
